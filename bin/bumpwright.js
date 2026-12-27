@@ -27,7 +27,10 @@ Options:
 `;
 
 function run(cmd, opts = {}) {
-  const r = spawnSync(cmd, { shell: true, encoding: "utf8", ...opts });
+  // Audit JSON runs to many MB (govulncheck ~2MB, a yarn monorepo ~8MB); the 1MB
+  // default truncates it, and a truncated scan parses as a clean one.
+  const r = spawnSync(cmd, { shell: true, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, ...opts });
+  if (r.error && r.error.code === "ENOBUFS") die(`output of \`${cmd}\` exceeded 512MB and was truncated`);
   // `out` stays merged for humans; `stdout` alone is what JSON is parsed from,
   // since npm/pnpm write warnings (which contain braces) to stderr.
   return { code: r.status ?? 1, out: (r.stdout || "") + (r.stderr || ""), stdout: r.stdout || "" };
@@ -387,6 +390,9 @@ function collectYarnAudit(counts) {
   console.log("→ yarn audit --json");
   const audit = run("yarn audit --json");
   const deps = manifestDeps();
+  // yarn v1 reports a workspace-declared dep as "<workspace>>pkg": that is direct, not transitive
+  const wsInfo = parseJsonOutput(run("yarn -s workspaces info")) || {};
+  const wsNames = new Set(Object.keys(wsInfo));
   const majors = new Map();
   const seenDirect = new Set();
   for (const line of audit.out.split("\n")) {
@@ -400,7 +406,8 @@ function collectYarnAudit(counts) {
     if (!floors.length) { counts.transitive++; continue; }
     const floor = floors.sort((x, y) => (isDowngrade(x, y) ? -1 : 1)).pop();
     const findings = a.findings || [];
-    const direct = findings.some((f) => (f.paths || []).some((pth) => pth === name));
+    const direct = findings.some((f) => (f.paths || []).some((pth) => pth === name ||
+      (pth === `${pth.split(">")[0]}>${name}` && wsNames.has(pth.split(">")[0]))));
     const cur = findings.flatMap((f) => [f.version]).filter(Boolean)
       .sort((x, y) => (isDowngrade(x, y) ? -1 : 1)).pop() || installedVersion(name);
     if (cur && isDowngrade(floor, cur)) { counts.downgrades++; continue; }
@@ -408,6 +415,11 @@ function collectYarnAudit(counts) {
       const roots = findings.flatMap((f2) => (f2.paths || []).map((pp) => String(pp).split(">")[0]));
       addTarget(majors, name, floor, a.severity || "security", [a.url].filter(Boolean), counts, classifyDev(roots.length ? roots : [name], deps));
       seenDirect.add(name);
+      // declared only in a workspace: bump it there, not at the root
+      const entry = majors.get(name);
+      const paths = findings.flatMap((f) => f.paths || []);
+      const ws = paths.map((p) => p.split(">")).find((p) => p.length === 2 && p[1] === name && wsNames.has(p[0]));
+      if (entry && !entry.dir && ws && !paths.includes(name)) entry.dir = wsInfo[ws[0]].location;
     } else if (!seenDirect.has(name)) {
       addTx(counts, name, floor, [a.url].filter(Boolean));
       counts.transitive++;
@@ -450,6 +462,8 @@ function collectGoAudit(counts) {
     const t0 = f.trace[0];
     const mod = t0.module;
     if (!mod) continue;
+    // stdlib findings come from the local Go toolchain: fixed by upgrading Go, not go.mod
+    if (mod === "stdlib" || mod === "toolchain") { counts.stdlib = (counts.stdlib || 0) + 1; continue; }
     // govulncheck emits module-, package-, and symbol-level findings. Only a
     // symbol-level finding (trace[0].function set) means the vulnerable code is
     // actually called. The rest are "present but not reached" — not a target.
@@ -460,6 +474,7 @@ function collectGoAudit(counts) {
     addTarget(majors, mod, f.fixed_version, "security", [`https://pkg.go.dev/vuln/${f.osv}`], counts);
   }
   if (counts.unreached) console.log(`→ ${counts.unreached} finding(s) in imported modules whose vulnerable code is never called — not targeted`);
+  if (counts.stdlib) console.log(`→ ${counts.stdlib} finding(s) in the Go standard library — upgrade your Go toolchain, not a module`);
   console.log(`→ ${majors.size} reachable vulnerable module(s) with a fixed version (symbol-level govulncheck findings)`);
   return majors;
 }
