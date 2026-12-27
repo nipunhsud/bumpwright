@@ -4,6 +4,8 @@
 const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { isDowngrade } = require("../lib/version");
+const { downgradeSkipReason, snapshotManifests, manifestViolations } = require("../lib/rules/manifest-rules");
 
 const HELP = `bumpwright <package>[@version] [options]
        bumpwright audit [options]      Fix every vulnerability that needs a breaking upgrade
@@ -682,12 +684,6 @@ function workspaceDirs(pkg) {
   return dirs.length ? dirs : ["."];
 }
 
-function vtuple(v) { return String(v).replace(/^v/, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0); }
-function isDowngrade(fix, cur) {
-  const [a, b] = [vtuple(fix), vtuple(cur)];
-  for (let i = 0; i < Math.max(a.length, b.length); i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); }
-  return false;
-}
 function installedVersion(name) {
   try { return JSON.parse(fs.readFileSync(path.join("node_modules", name, "package.json"), "utf8")).version; }
   catch { return null; }
@@ -1589,6 +1585,7 @@ function main() {
 
   const js = !a.pm.py && !a.pm.go && !a.pm.eco;
   const targets = a.workspaces && js ? workspaceDirs(a.pkg) : ["."];
+  const manifestsBefore = js ? snapshotManifests() : null;
   if (a.workspaces && js) console.log(`→ workspaces declaring ${a.pkg}: ${targets.join(", ")}`);
   const versionNow = () => (a.pm.py ? pyCurrentVersion(a.pkg) : a.pm.go ? goCurrentVersion(a.pkg) : a.pm.eco ? a.pm.eco.current(a.pkg) : currentVersion(a.pkg, targets[0]));
   const oldVersion = versionNow() || "(not yet a dependency)";
@@ -1622,6 +1619,9 @@ function main() {
     pyRecordRequirement(a.pkg, pyCurrentVersion(a.pkg) || a.version);
   } else
   for (const dir of targets) {
+    // hard rule NO_DOWNGRADE (lib/rules/manifest-rules.js)
+    const skip = downgradeSkipReason(a.pkg, currentVersion(a.pkg, dir), a.version);
+    if (skip) { console.log(`→ skipping ${dir}: ${skip}`); continue; }
     for (;;) {
       const cmd = dir === "." ? a.pm.install : a.pm.install.replace(/ -w$/, "");
       console.log(`→ ${cmd} ${specs.join(" ")}${dir === "." ? "" : ` (in ${dir})`}`);
@@ -1663,6 +1663,9 @@ ${out.slice(-8000)}` });
   }
 
   console.log("✓ tests passing");
+  // hard rules, whatever made the change (lib/rules/manifest-rules.js)
+  const broken = manifestsBefore ? manifestViolations(manifestsBefore) : [];
+  if (broken.length) die(`refusing to commit — hard rule broken:\n  ${broken.join("\n  ")}`);
   run("git add -A");
   const note = process.env.BUMPWRIGHT_NOTE ? `${process.env.BUMPWRIGHT_NOTE}\n\n` : "";
   const msg = `Upgrade ${a.pkg} ${oldVersion} -> ${newVersion} and migrate breaking changes\n\n${note}Automated by bumpwright.`;
