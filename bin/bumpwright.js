@@ -1623,7 +1623,11 @@ function main() {
   } else
   for (const dir of targets) {
     for (;;) {
-      const cmd = dir === "." ? a.pm.install : a.pm.install.replace(/ -w$/, "");
+      // A devDependency must stay one: a bare `yarn add` writes a second, runtime
+      // entry, which then ships to every consumer of the package.
+      let dev = false;
+      try { const pj = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")); dev = !!(pj.devDependencies && pj.devDependencies[a.pkg]) && !(pj.dependencies && pj.dependencies[a.pkg]); } catch { /* no package.json */ }
+      const cmd = (dir === "." ? a.pm.install : a.pm.install.replace(/ -w$/, "")) + (dev ? " -D" : "");
       console.log(`→ ${cmd} ${specs.join(" ")}${dir === "." ? "" : ` (in ${dir})`}`);
       const inst = run(`${cmd} ${specs.map((x) => `"${x}"`).join(" ")}`, { cwd: dir });
       if (inst.code === 0) break;
