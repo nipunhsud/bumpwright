@@ -1336,6 +1336,7 @@ function auditMode(argv) {
   if (!majors.size && !txT.size) { console.log("✓ no vulnerabilities need a breaking upgrade"); process.exit(0); }
   const start = run("git rev-parse --abbrev-ref HEAD").out.trim();
   let failed = 0;
+  const blocked = [];
   for (const [name, info] of majors) {
     const scope = info.devOnly === true ? " — dev/build tooling only, does not ship to consumers"
       : info.devOnly === false ? "" : "";
@@ -1346,10 +1347,18 @@ function auditMode(argv) {
     if (info.dir && info.dir !== ".") console.log(`→ in workspace ${info.dir}`);
     const r = spawnSync(process.execPath, [__filename, `${name}@${info.version}`, ...passthrough], { stdio: "inherit", env, cwd: info.dir || "." });
     if ((r.status ?? 1) !== 0) failed++;
+    // A blocked target's report is untracked: left in place it dirties the tree
+    // and every later target dies on the clean-tree check. Collect it instead.
+    const rep = path.join(info.dir || ".", "BUMPWRIGHT-BLOCKED.md");
+    if (fs.existsSync(rep)) { blocked.push(fs.readFileSync(rep, "utf8")); fs.unlinkSync(rep); }
     run(`git checkout -f "${start}"`);
     run("git checkout -- .");
     console.log("→ resyncing installed packages to the lockfile");
     run(sync);
+  }
+  if (blocked.length) {
+    fs.writeFileSync("BUMPWRIGHT-BLOCKED.md", blocked.join("\n---\n\n"));
+    console.error(`\n→ wrote BUMPWRIGHT-BLOCKED.md — ${blocked.length} blocked upgrade(s)`);
   }
   if (txT.size) {
     const isBun = hasBunLock();
