@@ -20,23 +20,27 @@ const ENV = {
     .filter(Boolean).join(path.delimiter)
 };
 
-const PKG_RE = /^(@[a-z0-9~][\w.~-]*\/)?[a-z0-9~][\w.~-]*$/i;
+// any ecosystem's package shape (npm, vendor/pkg, group:artifact, go module path);
+// the CLI validates per ecosystem. No leading dash: never a flag.
+const PKG_RE = /^@?[\w~][\w.~\/:-]*$/;
+const ECOS = ["js", "python", "go", "composer", "cargo", "bundler", "maven", "gradle"];
 const VER_RE = /^[\w.^~<>=*|+ -]+$/;
 
 const TOOL = {
   name: "upgrade_dependency",
   description:
-    "Upgrade an npm dependency in a git repository and automatically migrate the calling code past any breaking changes. " +
+    "Upgrade a dependency (npm/pnpm/yarn/bun, pip/uv/poetry, Go, composer, cargo, bundler, maven, gradle) in a git repository and automatically migrate the calling code past any breaking changes. " +
     "Bumps the package, runs the project's tests, and if they fail drives a coding agent to fix the source until tests pass. " +
     "Commits on a bumpwright/<pkg> branch; never touches main; fails rather than shipping red tests. " +
     "Requires a clean git working tree.",
   inputSchema: {
     type: "object",
     properties: {
-      package: { type: "string", description: "npm package name, e.g. \"react\"" },
+      package: { type: "string", description: "Package name, e.g. \"react\", \"symfony/console\", \"serde\", \"com.google.guava:guava\"" },
       version: { type: "string", description: "Target version or dist-tag (default: latest)" },
-      cwd: { type: "string", description: "Absolute path to the project root (must contain package.json)" },
-      test: { type: "string", description: "Test command (default: npm test)" },
+      cwd: { type: "string", description: "Absolute path to the project root" },
+      eco: { type: "string", enum: ECOS, description: "Ecosystem, when the repo has several manifests (default: detected)" },
+      test: { type: "string", description: "Test command (default: the ecosystem's, e.g. npm test, cargo test)" },
       agent: { type: "string", description: "Agent command receiving the fix prompt on stdin (default: claude -p --permission-mode acceptEdits)" },
       max_iters: { type: "integer", description: "Max fix attempts; 0 = bump and test only, never run the agent (default: 3)" },
       pr: { type: "boolean", description: "Push the branch and open a PR via gh (default: false)" }
@@ -54,7 +58,9 @@ let running = false; // ponytail: one upgrade at a time per server; queue if any
 function callTool(args, respond) {
   const fail = (text) => respond(false, text);
   if (typeof args.package !== "string" || !PKG_RE.test(args.package))
-    return fail('invalid or missing "package": must be a legal npm package name');
+    return fail('invalid or missing "package": must be a legal package name');
+  if (args.eco !== undefined && !ECOS.includes(args.eco))
+    return fail(`invalid "eco": one of ${ECOS.join(", ")}`);
   if (args.version !== undefined && (typeof args.version !== "string" || !VER_RE.test(args.version)))
     return fail('invalid "version": must be a plain version, range, or dist-tag');
   if (typeof args.cwd !== "string" || !path.isAbsolute(args.cwd) || !fs.existsSync(args.cwd))
@@ -68,6 +74,7 @@ function callTool(args, respond) {
   if (args.agent) argv.push("--agent", String(args.agent));
   if (args.max_iters !== undefined) argv.push("--max-iters", String(args.max_iters));
   if (args.pr) argv.push("--pr");
+  if (args.eco) argv.push("--eco", args.eco);
 
   running = true;
   let out = "", done = false;

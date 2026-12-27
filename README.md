@@ -25,6 +25,14 @@ What it does:
 If the agent can't get to green, bumpwright exits non-zero and leaves the branch
 in place with whatever progress was made. Your main branch is never touched.
 
+Already have a red Dependabot or Renovate PR? Point bumpwright at it:
+
+```
+bumpwright pr 1234 --push
+```
+
+See [Take over a red Dependabot/Renovate PR](#take-over-a-red-dependabotrenovate-pr).
+
 ## Install
 
 ```
@@ -46,6 +54,8 @@ bumpwright <package>[@version] [options]
   --pr              Push the branch and open a PR via gh
   --no-branch       Work on the current branch
   --workspaces      Also bump the package in every workspace subpackage that declares it
+  --eco <name>      Pick the ecosystem when a repo has several manifests:
+                    js | python | go | composer | cargo | bundler | maven | gradle
 ```
 
 bumpwright also handles the parts that leave Dependabot PRs red or unopened:
@@ -55,7 +65,7 @@ bumpwright also handles the parts that leave Dependabot PRs red or unopened:
   alongside the target and retries, instead of dying like `npm install` does.
 - **No test script?** If `package.json` has a build script but no real test
   script, the build becomes the red/green gate automatically.
-- **pnpm and yarn** are detected from lockfiles, including from inside a
+- **pnpm, yarn and bun** are detected from lockfiles (`bun.lock`/`bun.lockb`), including from inside a
   workspace subpackage.
 
 ## Why not just ask Claude Code?
@@ -88,6 +98,14 @@ bumpwright requests@2.32.5 --test pytest
 ```
 
 - `uv` projects: upgraded via `uv add` / `uv lock --upgrade-package` + `uv sync`
+- Poetry projects (`poetry.lock` or `[tool.poetry.dependencies]`): `poetry add`
+  into the group that already declares the package (`--group dev` stays dev),
+  resync with `poetry install --sync`, default gate `poetry run pytest`. Audit
+  runs pip-audit over `poetry export` (every group) with the `python_version`
+  markers stripped. pip-audit evaluates those markers against its own
+  interpreter, so on an older Python it skips every line and reports a false
+  clean. Poetry 2 doesn't ship the export plugin; without it, bumpwright audits
+  the same pins straight from `poetry.lock`.
 - pip projects: installed into the active environment and `requirements.txt`
   is rewritten to match, so the manifest stays truthful
 - Default gate is `pytest`; pass `--test` for anything else
@@ -110,11 +128,72 @@ Fixes go through `go get module@fixed && go mod tidy`, which raises
 transitive dependencies first-class — Go needs no overrides mechanism.
 Default gate: `go test ./...`.
 
+## PHP, Rust, Ruby, Java
+
+| Ecosystem | Detected by | Upgrade | Audit | Default gate |
+|---|---|---|---|---|
+| PHP | `composer.json` | `composer require vendor/pkg:^x` (`--dev` kept) | `composer audit --format=json` (Composer ≥ 2.4) | `composer test`, else `vendor/bin/phpunit` |
+| Rust | `Cargo.toml` | `cargo add pkg@x` in each manifest that declares it; `[workspace.dependencies]` edited in place; `cargo update -p` for transitive crates | `cargo audit --json` (`cargo install cargo-audit`) | `cargo test` |
+| Ruby | `Gemfile` | Gemfile constraint moved to `"~> x"`, then `bundle update --conservative pkg`; transitive gems updated within their dependents' constraints | `bundle-audit check --update` (`gem install bundler-audit`) | `bin/rails test`, `bundle exec rspec`, or `bundle exec rake test` |
+| Maven | `pom.xml` | `<version>` rewritten in every pom, following `${property}` indirection; `mvn dependency:resolve` confirms the version exists | `mvn dependency:list` → OSV.dev | `mvn test` (`./mvnw` when present) |
+| Gradle | `build.gradle(.kts)` / `settings.gradle(.kts)` | literal `"g:a:x"` coordinates, version-catalog entries (inline or `version.ref`), and `$prop` in `gradle.properties` rewritten; `--write-locks` when dependency locking is on | `gradle dependencies` (every subproject's classpaths) → OSV.dev | `gradle test` (`./gradlew` when present) |
+
+Maven and Gradle packages are `group:artifact`:
+
+```
+bumpwright com.fasterxml.jackson.core:jackson-databind@2.17.2
+bumpwright symfony/console@7.1 --test "vendor/bin/phpunit"
+bumpwright serde@latest
+bumpwright audit --eco bundler
+```
+
+**Repos with more than one ecosystem.** Rails and Laravel apps carry a
+`package.json` for frontend assets, and React Native apps carry a `Gemfile`
+for fastlane. bumpwright doesn't guess: a bump goes to whichever ecosystem's
+manifest declares the package (`bumpwright rack@3.1` in a Rails app is a
+bundler bump), `audit` defaults to `package.json` and says which other
+ecosystems it found, and `--eco` picks one explicitly.
+
+**What's in scope.** For Composer, Maven and Gradle, vulnerable transitive
+packages are reported but not targeted: raising them means a root-level pin
+(`<dependencyManagement>`, `constraints {}`), which a direct bump shouldn't
+add silently. Cargo and Bundler raise transitive packages natively
+(`cargo update -p`, `bundle update --conservative`), so those are targeted.
+When a dependent holds a package below its fixed version, bumpwright says so
+instead of committing a bump that didn't happen. Versions managed by a BOM
+or Gradle platform, and plugin versions, are out of scope for now.
+
+## Take over a red Dependabot/Renovate PR
+
+Dependabot bumps; bumpwright migrates. Pointed at an open PR whose checks
+went red, it fixes the code on that PR's own branch:
+
+```
+bumpwright pr 1234            # or a PR URL or branch name
+bumpwright pr 1234 --push     # push the fix to the PR
+```
+
+1. `gh pr checkout`, then installs exactly what the PR pins (`npm ci`,
+   `composer install`, `poetry install --sync`, …).
+2. Runs the gate. Already green? Nothing to do, nothing committed.
+3. Red? The agent gets the failing output, the PR title, and the PR's
+   manifest diff, with one extra rule: **the PR's versions are fixed**. If
+   the agent edits a manifest or lockfile anyway, those edits are reverted
+   and the install is resynced before the gate re-runs.
+4. Green → one commit on the PR branch, `Migrate code for <pkg> <version>`.
+   `--push` pushes it (for a fork PR, the author must allow edits from
+   maintainers).
+
+Package and versions are read from Dependabot titles (`Bump x from 1 to 2`)
+and Renovate titles (`Update dependency x to v2`). Grouped PRs work too: the
+agent works from the manifest diff. Dependabot and Renovate stop rebasing a
+PR once someone else pushes to it, so merge it soon after the push.
+
 ## Transitive vulnerabilities: `audit --overrides`
 
 Findings buried in transitive deps can't be fixed by a direct bump — only an
 override or an upstream release. Opt in and bumpwright pins each vulnerable
-transitive to its patched floor (npm `overrides` / `pnpm.overrides`),
+transitive to its patched floor (npm/bun `overrides` / `pnpm.overrides` / yarn `resolutions`),
 reinstalls, and runs your gate:
 
 ```
@@ -153,7 +232,7 @@ bumpwright install
 ```
 
 Walks the ladder for your package manager (`npm ci` → `npm install` →
-`--legacy-peer-deps`, and the pnpm/yarn/berry equivalents) and reports which
+`--legacy-peer-deps`, and the pnpm/yarn/berry/bun equivalents) and reports which
 rung worked. Needing anything past the first rung is itself a finding: a fresh
 clone of that repo does not install with its own lockfile. Stale projects
 usually fail here, long before any upgrade can be attempted.
@@ -202,7 +281,9 @@ bumpwright audit --pr
 
 Works across ecosystems: `npm audit` for npm repos, `pnpm audit` for pnpm
 workspaces, `yarn audit` for classic yarn and `yarn npm audit` for yarn berry
-(v2+, including PnP), `pip-audit` for Python, and `govulncheck` for Go. Direct
+(v2+, including PnP), `bun audit` for bun, `pip-audit` for Python (pip, uv,
+poetry), `govulncheck` for Go, `composer audit` for PHP, `cargo audit` for Rust,
+`bundle-audit` for Ruby, and OSV.dev for Maven/Gradle. Direct
 vulnerabilities get per-package branches; transitive ones are reported, or
 pinned via overrides/resolutions with `--overrides`. Findings a plain
 `npm audit fix` can handle are left to it; every fix that needs a real
