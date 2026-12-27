@@ -20,8 +20,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-audit }
-      - uses: ruby/setup-ruby@v1
-        with: { ruby-version: '3.3' }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
@@ -30,7 +28,9 @@ jobs:
         run: |
           npm install -g pnpm yarn
           python3 -m pip install --quiet pip-audit uv poetry poetry-plugin-export
-          gem install bundler-audit
+          # the runner's system ruby: user-install, and put its bin dir on PATH here and for later steps
+          gem install --user-install bundler-audit
+          GEMBIN="$(ruby -e 'print Gem.user_dir')/bin"; export PATH="$GEMBIN:$PATH"; echo "$GEMBIN" >> "$GITHUB_PATH"
           sudo apt-get install -y -qq maven >/dev/null
           pnpm --version && yarn --version && bun --version && go version && pip-audit --version
           composer --version && cargo audit --version && bundle-audit version && mvn -v | head -1 && gradle -v | grep Gradle && poetry --version
