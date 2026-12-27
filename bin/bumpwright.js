@@ -926,9 +926,11 @@ function collectYarnAudit(counts) {
   const wsNames = new Set(Object.keys(wsInfo));
   const majors = new Map();
   const seenDirect = new Set();
+  let summary = false;
   for (const line of audit.out.split("\n")) {
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
+    if (msg && msg.type === "auditSummary") summary = true;
     if (!msg || msg.type !== "auditAdvisory") continue;
     const a = msg.data && msg.data.advisory;
     if (!a) continue;
@@ -956,6 +958,9 @@ function collectYarnAudit(counts) {
       counts.transitive++;
     }
   }
+  // yarn ends every completed audit with an auditSummary, even at zero findings.
+  // No summary means the scan failed (registry error, timeout) — never a clean result.
+  if (!summary) { console.error(audit.out.slice(-1500)); die("yarn audit produced no summary — the scan did not run. This is not a clean result."); }
   return majors;
 }
 
