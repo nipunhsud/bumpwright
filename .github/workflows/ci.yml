@@ -29,11 +29,11 @@ jobs:
           npm install -g pnpm yarn
           python3 -m pip install --quiet pip-audit uv poetry poetry-plugin-export
           # the runner's system ruby: user-install, and put its bin dir on PATH here and for later steps
-          gem install --user-install bundler-audit
+          gem install --user-install bundler bundler-audit
           GEMBIN="$(ruby -e 'print Gem.user_dir')/bin"; export PATH="$GEMBIN:$PATH"; echo "$GEMBIN" >> "$GITHUB_PATH"
           sudo apt-get install -y -qq maven >/dev/null
           pnpm --version && yarn --version && bun --version && go version && pip-audit --version
-          composer --version && cargo audit --version && bundle-audit version && mvn -v | head -1 && gradle -v | grep Gradle && poetry --version
+          composer --version && cargo audit --version && bundle -v && bundle-audit version && mvn -v | head -1 && gradle -v | grep Gradle && poetry --version
       - name: Warm the govulncheck module cache
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: npm test
